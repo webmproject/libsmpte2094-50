@@ -361,6 +361,9 @@ impl DynamicMetadata {
         if encoded_hdr_reference_white == 0 {
             return false;
         }
+        if !self.has_adaptive_tone_map_flag {
+            return true;
+        }
         // SMPTE ST 2094-50, section 6.2.2.
         if !(MIN_HDR_HEADROOM_LOG2..=MAX_HDR_HEADROOM_LOG2)
             .contains(&self.baseline_hdr_headroom_log2)
@@ -584,6 +587,12 @@ impl DynamicMetadata {
                     self.hdr_reference_white, MAX_HDR_REFERENCE_WHITE
                 ));
             }
+            if encoded_float(self.hdr_reference_white, HDR_REFERENCE_WHITE_SCALE) == 0 {
+                return Err(format!(
+                    "hdr_reference_white: {} rounds to 0 when encoded",
+                    self.hdr_reference_white
+                ));
+            }
             writer.write_float(self.hdr_reference_white * HDR_REFERENCE_WHITE_SCALE);
         }
 
@@ -602,6 +611,7 @@ impl DynamicMetadata {
                 self.baseline_hdr_headroom_log2, MIN_HDR_HEADROOM_LOG2, MAX_HDR_HEADROOM_LOG2
             ));
         }
+        let encoded_baseline = encoded_float(self.baseline_hdr_headroom_log2, HDR_HEADROOM_SCALE);
         writer.write_float(self.baseline_hdr_headroom_log2 * HDR_HEADROOM_SCALE);
         // use_reference_white_tone_mapping_flag
         writer.write_bit(self.use_reference_white_tone_mapping_flag);
@@ -653,6 +663,7 @@ impl DynamicMetadata {
             }
         }
 
+        let mut prev_encoded_alt: Option<u16> = None;
         for (a, rule) in self.rules.iter().enumerate() {
             // alternate_hdr_headrooms[a]
             if !(MIN_HDR_HEADROOM_LOG2..=MAX_HDR_HEADROOM_LOG2)
@@ -666,6 +677,24 @@ impl DynamicMetadata {
                     a
                 ));
             }
+            let encoded_alt = encoded_float(rule.alternate_hdr_headroom_log2, HDR_HEADROOM_SCALE);
+            if encoded_alt == encoded_baseline {
+                return Err(format!(
+                    "alternate_hdr_headroom_log2: {} equals baseline_hdr_headroom_log2: {} for alternate image {}",
+                    rule.alternate_hdr_headroom_log2, self.baseline_hdr_headroom_log2, a
+                ));
+            }
+            if let Some(prev) = prev_encoded_alt {
+                if encoded_alt <= prev {
+                    return Err(format!(
+                        "alternate_hdr_headroom_log2: {} is not strictly greater than previous alternate_hdr_headroom_log2: {} for alternate image {}",
+                        rule.alternate_hdr_headroom_log2,
+                        self.rules[a - 1].alternate_hdr_headroom_log2,
+                        a
+                    ));
+                }
+            }
+            prev_encoded_alt = Some(encoded_alt);
             writer.write_float(rule.alternate_hdr_headroom_log2 * HDR_HEADROOM_SCALE);
 
             // smpte_st_2094_50_component_mixing(a)
@@ -679,6 +708,12 @@ impl DynamicMetadata {
                         return Err(format!("mix component {} is out of range [0, 1]", c));
                     }
                     max_c = max_c.max(c);
+                }
+                if max_c == 0.0 {
+                    return Err(format!(
+                        "mix components must have a positive sum for alternate image {}",
+                        a
+                    ));
                 }
 
                 let component_mixing_type = mix.mix_type();
@@ -829,9 +864,25 @@ impl DynamicMetadata {
         let mut use_pchip_slope_0 = false;
         let mut curve_x_0 = Vec::<f32>::new();
 
+        let mut prev_alt_scaled: Option<i32> = None;
         for a in 0..num_alternate_images {
             let alternate_hdr_headroom_log2_scaled =
                 reader.read_literal(16)?.min(MAX_ENCODED_HDR_HEADROOM);
+            if alternate_hdr_headroom_log2_scaled == baseline_hdr_headroom_log2_scaled {
+                return Err(format!(
+                    "alternate_hdr_headroom_log2 equals baseline_hdr_headroom_log2 ({}) for alternate image {}",
+                    metadata.baseline_hdr_headroom_log2, a
+                ));
+            }
+            if let Some(prev) = prev_alt_scaled {
+                if alternate_hdr_headroom_log2_scaled <= prev {
+                    return Err(format!(
+                        "alternate_hdr_headroom_log2 is not strictly increasing for alternate image {}",
+                        a
+                    ));
+                }
+            }
+            prev_alt_scaled = Some(alternate_hdr_headroom_log2_scaled);
             metadata.rules[a].alternate_hdr_headroom_log2 =
                 alternate_hdr_headroom_log2_scaled as f32 / HDR_HEADROOM_SCALE;
 
@@ -1057,6 +1108,7 @@ mod tests {
     #[gtest]
     fn test_valid_metadata() {
         let metadata = DynamicMetadata {
+            has_adaptive_tone_map_flag: true,
             hdr_reference_white: 1000.0,
             baseline_hdr_headroom_log2: 2.0,
             gain_application_space_chromaticities: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.3, 0.3],
@@ -1073,9 +1125,15 @@ mod tests {
             gain_application_space_chromaticities: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.3, 0.3],
             ..Default::default()
         };
-        for invalid in
-            [0.0, -1.0, MAX_HDR_REFERENCE_WHITE + 1.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY]
-        {
+        for invalid in [
+            0.0,
+            0.05,
+            -1.0,
+            MAX_HDR_REFERENCE_WHITE + 1.0,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ] {
             metadata.hdr_reference_white = invalid;
             expect_false!(metadata.is_valid());
             expect_true!(metadata.to_st2094_50().is_err());
@@ -1085,6 +1143,7 @@ mod tests {
     #[gtest]
     fn test_white_point_outside() {
         let metadata = DynamicMetadata {
+            has_adaptive_tone_map_flag: true,
             hdr_reference_white: 1000.0,
             baseline_hdr_headroom_log2: 2.0,
             gain_application_space_chromaticities: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.6, 0.6],
@@ -1122,6 +1181,7 @@ mod tests {
     #[gtest]
     fn test_gain_curve_sign_should_constraint() {
         let mut metadata = DynamicMetadata {
+            has_adaptive_tone_map_flag: true,
             hdr_reference_white: 1000.0,
             baseline_hdr_headroom_log2: 2.0,
             gain_application_space_chromaticities: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.3, 0.3],
@@ -1145,21 +1205,27 @@ mod tests {
         // alt = 2.000001 -> encoded = 20000
         // They should be considered equal and thus invalid.
         let mut metadata = DynamicMetadata {
+            has_adaptive_tone_map_flag: true,
             hdr_reference_white: 1000.0,
             baseline_hdr_headroom_log2: 2.0,
             gain_application_space_chromaticities: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.3, 0.3],
             ..Default::default()
         };
-        metadata
-            .rules
-            .push(ToneMappingRule { alternate_hdr_headroom_log2: 2.000001, ..Default::default() });
+        metadata.rules.push(ToneMappingRule {
+            alternate_hdr_headroom_log2: 2.000001,
+            mix: ComponentMix { max: 1.0, ..Default::default() },
+            curve: vec![ControlPoint { x: 1.0, y: 0.0, m: 0.0 }],
+            use_pchip_slope: true,
+        });
         expect_false!(metadata.is_valid());
+        expect_true!(metadata.to_st2094_50().is_err());
     }
 
     #[gtest]
     fn test_gain_application_space_chromaticities_presets() {
         for (expected_mode, chrom) in GAIN_APPLICATION_SPACE_CHROMATICITIES.iter().enumerate() {
             let metadata = DynamicMetadata {
+                has_adaptive_tone_map_flag: true,
                 hdr_reference_white: DEFAULT_HDR_REFERENCE_WHITE,
                 baseline_hdr_headroom_log2: 2.0,
                 gain_application_space_chromaticities: *chrom,
@@ -1316,5 +1382,140 @@ mod tests {
         expect_float_eq!(decoded.max, 0.4);
         expect_eq!(decoded.min, 0.0);
         expect_eq!(decoded.component, 0.0);
+    }
+
+    #[gtest]
+    fn test_no_adaptive_tone_map_is_valid_and_round_trips() {
+        for hdr_reference_white in [DEFAULT_HDR_REFERENCE_WHITE, 500.0] {
+            let metadata = DynamicMetadata {
+                hdr_reference_white,
+                has_adaptive_tone_map_flag: false,
+                ..Default::default()
+            };
+            expect_true!(metadata.is_valid());
+            let data = metadata.to_st2094_50().unwrap();
+            let decoded = DynamicMetadata::from_st2094_50(&data).unwrap();
+            expect_true!(decoded.is_valid());
+            expect_false!(decoded.has_adaptive_tone_map_flag);
+            expect_eq!(decoded.hdr_reference_white, hdr_reference_white);
+        }
+
+        // Unused adaptive tone mapping fields are ignored when has_adaptive_tone_map_flag is false.
+        let metadata_with_unused_fields = DynamicMetadata {
+            hdr_reference_white: DEFAULT_HDR_REFERENCE_WHITE,
+            has_adaptive_tone_map_flag: false,
+            baseline_hdr_headroom_log2: -1.0,
+            gain_application_space_chromaticities: [0.0; 8],
+            ..Default::default()
+        };
+        expect_true!(metadata_with_unused_fields.is_valid());
+        let data = metadata_with_unused_fields.to_st2094_50().unwrap();
+        let decoded = DynamicMetadata::from_st2094_50(&data).unwrap();
+        expect_true!(decoded.is_valid());
+    }
+
+    #[gtest]
+    fn test_to_st2094_50_rejects_unordered_and_baseline_headrooms() {
+        let make_rule = |alt_headroom: f32, y: f32| ToneMappingRule {
+            alternate_hdr_headroom_log2: alt_headroom,
+            mix: ComponentMix { max: 1.0, ..Default::default() },
+            curve: vec![ControlPoint { x: 1.0, y, m: 0.0 }],
+            use_pchip_slope: true,
+        };
+        let make_metadata = |baseline: f32, rules: Vec<ToneMappingRule>| DynamicMetadata {
+            hdr_reference_white: DEFAULT_HDR_REFERENCE_WHITE,
+            has_adaptive_tone_map_flag: true,
+            baseline_hdr_headroom_log2: baseline,
+            gain_application_space_chromaticities: CHROMATICITIES_REC2020,
+            rules,
+            ..Default::default()
+        };
+
+        // Decreasing alternate headrooms (1.5 then 0.0).
+        let decreasing = make_metadata(3.0, vec![make_rule(1.5, -0.5), make_rule(0.0, -1.0)]);
+        expect_false!(decreasing.is_valid());
+        expect_true!(decreasing.to_st2094_50().is_err());
+
+        // Equal alternate headrooms (exact and via encoding precision rounding).
+        let duplicate = make_metadata(3.0, vec![make_rule(1.0, -0.5), make_rule(1.0, -0.5)]);
+        expect_false!(duplicate.is_valid());
+        expect_true!(duplicate.to_st2094_50().is_err());
+
+        let rounded_duplicate =
+            make_metadata(3.0, vec![make_rule(1.0, -0.5), make_rule(1.00001, -0.5)]);
+        expect_false!(rounded_duplicate.is_valid());
+        expect_true!(rounded_duplicate.to_st2094_50().is_err());
+
+        // Alternate headroom equal to baseline.
+        let equals_baseline = make_metadata(2.0, vec![make_rule(2.0, 0.0)]);
+        expect_false!(equals_baseline.is_valid());
+        expect_true!(equals_baseline.to_st2094_50().is_err());
+
+        // Valid strictly increasing alternate headrooms serialize and round-trip cleanly.
+        let increasing = make_metadata(3.0, vec![make_rule(0.0, -1.0), make_rule(1.5, -0.5)]);
+        expect_true!(increasing.is_valid());
+        let data = increasing.to_st2094_50().unwrap();
+        let decoded = DynamicMetadata::from_st2094_50(&data).unwrap();
+        expect_true!(decoded.is_valid());
+    }
+
+    #[gtest]
+    fn test_from_st2094_50_rejects_unordered_and_baseline_headrooms() {
+        let make_stream = |baseline_scaled: u16, alt_headrooms_scaled: &[u16]| -> Vec<u8> {
+            let mut writer = BitWriter::new();
+            writer.write(0, 8); // application_version, minimum_application_version, reserved
+            writer.write_bit(false); // has_custom_hdr_reference_white_flag
+            writer.write_bit(true); // has_adaptive_tone_map_flag
+            writer.write(0, 6); // reserved
+            writer.write(baseline_scaled, 16);
+            writer.write_bit(false); // use_reference_white_tone_mapping_flag
+            writer.write(alt_headrooms_scaled.len() as u16, 3);
+            writer.write(2, 2); // Rec. 2020 chromaticities
+            writer.write_bit(false); // has_common_mix_params_flag
+            writer.write_bit(false); // has_common_curve_params_flag
+            for &alt in alt_headrooms_scaled {
+                writer.write(alt, 16);
+                writer.write(0, 2); // component_mixing_type = 0 (maxRGB)
+                writer.write(0, 6);
+                writer.write(0, 5); // 1 control point
+                writer.write_bit(true); // use_pchip_slope
+                writer.write(0, 2);
+                writer.write(1000, 16); // x = 1.0
+                writer.write(5000, 16); // |y| = 0.5
+            }
+            writer.get_data()
+        };
+
+        // Decreasing alternate headrooms (1.5 then 0.0).
+        expect_true!(DynamicMetadata::from_st2094_50(&make_stream(30000, &[15000, 0])).is_err());
+        // Duplicate alternate headrooms (1.5 then 1.5).
+        expect_true!(DynamicMetadata::from_st2094_50(&make_stream(30000, &[15000, 15000])).is_err());
+        // Alternate headroom equal to baseline (2.0).
+        expect_true!(DynamicMetadata::from_st2094_50(&make_stream(20000, &[20000])).is_err());
+        // Out-of-range values that clamp to the same 6.0 ceiling.
+        expect_true!(DynamicMetadata::from_st2094_50(&make_stream(65000, &[60000])).is_err());
+        expect_true!(DynamicMetadata::from_st2094_50(&make_stream(20000, &[61000, 62000])).is_err());
+        // Strictly increasing alternate headrooms succeed and are valid.
+        let valid = DynamicMetadata::from_st2094_50(&make_stream(30000, &[0, 15000])).unwrap();
+        expect_true!(valid.is_valid());
+    }
+
+    #[gtest]
+    fn test_to_st2094_50_rejects_zero_mix() {
+        let metadata = DynamicMetadata {
+            hdr_reference_white: DEFAULT_HDR_REFERENCE_WHITE,
+            has_adaptive_tone_map_flag: true,
+            baseline_hdr_headroom_log2: DEFAULT_BASELINE_HDR_HEADROOM_LOG2,
+            gain_application_space_chromaticities: CHROMATICITIES_REC2020,
+            rules: vec![ToneMappingRule {
+                alternate_hdr_headroom_log2: 1.0,
+                curve: vec![ControlPoint { x: 1.0, y: 0.5, m: 0.0 }],
+                use_pchip_slope: true,
+                mix: ComponentMix::default(),
+            }],
+            ..Default::default()
+        };
+        expect_false!(metadata.is_valid());
+        expect_true!(metadata.to_st2094_50().is_err());
     }
 }

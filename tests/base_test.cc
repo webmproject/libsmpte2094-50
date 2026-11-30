@@ -336,5 +336,41 @@ TEST(MetadataTest, RejectsUnorderedAndBaselineHeadrooms) {
             absl::StatusCode::kInvalidArgument);
 }
 
+TEST(MetadataTest, RejectsInvalidCurvePoints) {
+  DynamicMetadata metadata = {
+      .hdr_reference_white = DynamicMetadata::kDefaultHdrReferenceWhite,
+      .has_adaptive_tone_map_flag = true,
+      .baseline_hdr_headroom_log2 = 3.0f,
+      .use_reference_white_tone_mapping_flag = false,
+      .gain_application_space_chromaticities =
+          DynamicMetadata::kChromaticitiesRec2020,
+  };
+  metadata.rules.push_back({
+      .alternate_hdr_headroom_log2 = 1.0f,
+      .curve = {{.x = 2.0f, .y = -0.5f}, {.x = 1.0f, .y = -0.5f}},
+      .use_pchip_slope = true,
+      .mix = {.rgb = {0.0f, 0.0f, 0.0f},
+              .max = 1.0f,
+              .min = 0.0f,
+              .component = 0.0f},
+  });
+
+  // Decreasing x.
+  EXPECT_FALSE(IsValid(metadata));
+  auto decreasing_x_status = ToSt209450(metadata);
+  EXPECT_FALSE(decreasing_x_status.ok());
+  EXPECT_EQ(decreasing_x_status.status().code(),
+            absl::StatusCode::kInvalidArgument);
+
+  // Distinct float x that round to the same encoded x, with different y.
+  metadata.rules[0].curve = {{.x = 1.0f, .y = -0.5f},
+                             {.x = 1.0001f, .y = -0.6f}};
+  EXPECT_FALSE(IsValid(metadata));
+  auto same_x_diff_y_status = ToSt209450(metadata);
+  EXPECT_FALSE(same_x_diff_y_status.ok());
+  EXPECT_EQ(same_x_diff_y_status.status().code(),
+            absl::StatusCode::kInvalidArgument);
+}
+
 }  // namespace
 }  // namespace smpte2094_50

@@ -56,11 +56,21 @@ ToneMappingRule MakePchipRule(float alt_headroom,
   };
 }
 
-void ExpectInvalidMetadata(const DynamicMetadata& metadata) {
-  EXPECT_FALSE(IsValid(metadata));
+testing::AssertionResult IsInvalidMetadata(const DynamicMetadata& metadata) {
+  if (IsValid(metadata)) {
+    return testing::AssertionFailure()
+           << "expected IsValid(metadata) to be false";
+  }
   auto status_or = ToSt209450(metadata);
-  EXPECT_FALSE(status_or.ok());
-  EXPECT_EQ(status_or.status().code(), absl::StatusCode::kInvalidArgument);
+  if (status_or.ok()) {
+    return testing::AssertionFailure()
+           << "expected ToSt209450(metadata) to fail, but it succeeded";
+  }
+  if (status_or.status().code() != absl::StatusCode::kInvalidArgument) {
+    return testing::AssertionFailure()
+           << "expected kInvalidArgument, got " << status_or.status();
+  }
+  return testing::AssertionSuccess();
 }
 
 TEST(MetadataTest_St209450Roundtrip, St209450Roundtrip) {
@@ -245,22 +255,22 @@ TEST(MetadataTest_St209450Roundtrip, NoAdaptiveToneMapRoundtripIsValid) {
 }
 
 TEST(MetadataTest, RejectsUnorderedAndBaselineHeadrooms) {
-  ExpectInvalidMetadata(
+  EXPECT_TRUE(IsInvalidMetadata(
       MakeMetadata(3.0f, {MakePchipRule(1.5f, {{.x = 1.0f, .y = -0.5f}}),
-                          MakePchipRule(0.0f, {{.x = 1.0f, .y = -1.0f}})}));
-  ExpectInvalidMetadata(
-      MakeMetadata(3.0f, {MakePchipRule(3.0f, {{.x = 1.0f, .y = 0.0f}})}));
+                          MakePchipRule(0.0f, {{.x = 1.0f, .y = -1.0f}})})));
+  EXPECT_TRUE(IsInvalidMetadata(
+      MakeMetadata(3.0f, {MakePchipRule(3.0f, {{.x = 1.0f, .y = 0.0f}})})));
 }
 
 TEST(MetadataTest, RejectsInvalidCurvePoints) {
   // Decreasing x.
-  ExpectInvalidMetadata(MakeMetadata(
+  EXPECT_TRUE(IsInvalidMetadata(MakeMetadata(
       3.0f, {MakePchipRule(
-                1.0f, {{.x = 2.0f, .y = -0.5f}, {.x = 1.0f, .y = -0.5f}})}));
+                1.0f, {{.x = 2.0f, .y = -0.5f}, {.x = 1.0f, .y = -0.5f}})})));
   // Distinct float x that round to the same encoded x, with different y.
-  ExpectInvalidMetadata(MakeMetadata(
-      3.0f, {MakePchipRule(
-                1.0f, {{.x = 1.0f, .y = -0.5f}, {.x = 1.0001f, .y = -0.6f}})}));
+  EXPECT_TRUE(IsInvalidMetadata(
+      MakeMetadata(3.0f, {MakePchipRule(1.0f, {{.x = 1.0f, .y = -0.5f},
+                                               {.x = 1.0001f, .y = -0.6f}})})));
 }
 
 }  // namespace

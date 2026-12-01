@@ -31,9 +31,26 @@ cargo fmt --manifest-path rust_lib/Cargo.toml -- --unstable-features
 
 ## Release instructions
 
-Before doing a gitag and release, you need to upgrade the Cargo.toml:
+Run the `cargo` commands below from the repository root (or `cd rust_lib` and omit `--manifest-path rust_lib/Cargo.toml`).
 
-```sh
-cargo upgrade --incompatible
-cargo publish
-```
+1. (Optional) Upgrade dependencies in `rust_lib/Cargo.toml`. As a one-time setup, install `cargo-edit` with `cargo install cargo-edit --locked` (avoid `apt-get install cargo-edit`, which may install an outdated version without HTTPS support), then run:
+
+   ```sh
+   cargo upgrade --incompatible --manifest-path rust_lib/Cargo.toml
+   ```
+
+2. Bump `version` in `rust_lib/Cargo.toml`, commit the changes, verify tests and packaging pass (`cargo publish --dry-run --manifest-path rust_lib/Cargo.toml`), and merge the PR to `main`.
+
+3. Create a git tag / release on GitHub from the merged commit.
+
+4. Ensure you are an owner on <https://crates.io/crates/libsmpte2094-50>, authenticated with `cargo login`, and checked out on the tagged commit, then publish:
+
+   ```sh
+   cargo publish --manifest-path rust_lib/Cargo.toml
+   ```
+
+> **Note:** If `cargo publish` fails with `The path "refs/heads/.invalid" to a symbolic reference within a ref file is invalid`, Cargo does not yet support Git's `reftable` ref format ([cargo#15184](https://github.com/rust-lang/cargo/issues/15184)). Convert your local repository first with:
+>
+> ```sh
+> git refs migrate --ref-format=files
+> ```

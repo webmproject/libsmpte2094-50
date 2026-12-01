@@ -56,23 +56,6 @@ ToneMappingRule MakePchipRule(float alt_headroom,
   };
 }
 
-testing::AssertionResult IsInvalidMetadata(const DynamicMetadata& metadata) {
-  if (IsValid(metadata)) {
-    return testing::AssertionFailure()
-           << "expected IsValid(metadata) to be false";
-  }
-  auto status_or = ToSt209450(metadata);
-  if (status_or.ok()) {
-    return testing::AssertionFailure()
-           << "expected ToSt209450(metadata) to fail, but it succeeded";
-  }
-  if (status_or.status().code() != absl::StatusCode::kInvalidArgument) {
-    return testing::AssertionFailure()
-           << "expected kInvalidArgument, got " << status_or.status();
-  }
-  return testing::AssertionSuccess();
-}
-
 TEST(MetadataTest_St209450Roundtrip, St209450Roundtrip) {
   DynamicMetadata metadata =
       MakeMetadata(0.1f, {{.alternate_hdr_headroom_log2 = 1.5f,
@@ -255,22 +238,36 @@ TEST(MetadataTest_St209450Roundtrip, NoAdaptiveToneMapRoundtripIsValid) {
 }
 
 TEST(MetadataTest, RejectsUnorderedAndBaselineHeadrooms) {
-  EXPECT_TRUE(IsInvalidMetadata(
+  const DynamicMetadata decreasing =
       MakeMetadata(3.0f, {MakePchipRule(1.5f, {{.x = 1.0f, .y = -0.5f}}),
-                          MakePchipRule(0.0f, {{.x = 1.0f, .y = -1.0f}})})));
-  EXPECT_TRUE(IsInvalidMetadata(
-      MakeMetadata(3.0f, {MakePchipRule(3.0f, {{.x = 1.0f, .y = 0.0f}})})));
+                          MakePchipRule(0.0f, {{.x = 1.0f, .y = -1.0f}})});
+  EXPECT_FALSE(IsValid(decreasing));
+  EXPECT_EQ(ToSt209450(decreasing).status().code(),
+            absl::StatusCode::kInvalidArgument);
+
+  const DynamicMetadata equal_to_baseline =
+      MakeMetadata(3.0f, {MakePchipRule(3.0f, {{.x = 1.0f, .y = 0.0f}})});
+  EXPECT_FALSE(IsValid(equal_to_baseline));
+  EXPECT_EQ(ToSt209450(equal_to_baseline).status().code(),
+            absl::StatusCode::kInvalidArgument);
 }
 
 TEST(MetadataTest, RejectsInvalidCurvePoints) {
   // Decreasing x.
-  EXPECT_TRUE(IsInvalidMetadata(MakeMetadata(
+  const DynamicMetadata decreasing_x = MakeMetadata(
       3.0f, {MakePchipRule(
-                1.0f, {{.x = 2.0f, .y = -0.5f}, {.x = 1.0f, .y = -0.5f}})})));
+                1.0f, {{.x = 2.0f, .y = -0.5f}, {.x = 1.0f, .y = -0.5f}})});
+  EXPECT_FALSE(IsValid(decreasing_x));
+  EXPECT_EQ(ToSt209450(decreasing_x).status().code(),
+            absl::StatusCode::kInvalidArgument);
+
   // Distinct float x that round to the same encoded x, with different y.
-  EXPECT_TRUE(IsInvalidMetadata(
-      MakeMetadata(3.0f, {MakePchipRule(1.0f, {{.x = 1.0f, .y = -0.5f},
-                                               {.x = 1.0001f, .y = -0.6f}})})));
+  const DynamicMetadata same_x_diff_y = MakeMetadata(
+      3.0f, {MakePchipRule(
+                1.0f, {{.x = 1.0f, .y = -0.5f}, {.x = 1.0001f, .y = -0.6f}})});
+  EXPECT_FALSE(IsValid(same_x_diff_y));
+  EXPECT_EQ(ToSt209450(same_x_diff_y).status().code(),
+            absl::StatusCode::kInvalidArgument);
 }
 
 }  // namespace
